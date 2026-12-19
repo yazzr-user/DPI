@@ -15,30 +15,50 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.dpi.ShizukuDpiEngine
 import com.example.dpi.ShizukuStatus
 import com.example.gaming.GameAutomationHelper
+import com.example.guidance.RegisteredSetting
+import com.example.guidance.SonicRegistry
 import com.example.overlay.FloatingEdgeService
 import com.example.reader.FileFormatEngine
 import com.example.shortcuts.DpiNotificationManager
@@ -61,8 +81,33 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val shizuku by viewModel.shizukuStatus.collectAsStateWithLifecycle()
     val storage by viewModel.storageBreakdown.collectAsStateWithLifecycle()
+    val diagnostics by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
+    val snapshots by viewModel.backupSnapshots.collectAsStateWithLifecycle()
+
+    // Part 19 Add-on state (strictly local, zero alteration to existing design system)
+    var searchQuery by remember { mutableStateOf("") }
+    var helpTarget by remember { mutableStateOf<RegisteredSetting?>(null) }
+    var showDirectory by remember { mutableStateOf(false) }
+    var showSetupGuide by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var showBackupCentre by remember { mutableStateOf(false) }
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+
+    // Recheck real permission states automatically upon returning from Android Settings
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshSystemState()
+        permRefreshTick++
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permRefreshTick++
+        if (!granted) {
+            viewModel.logDiagnostic(
+                module = "Permission Centre",
+                description = "POST_NOTIFICATIONS denied by user",
+                tip = "Optional — enable only if you want Notification Controls on Android 13+."
+            )
+        }
         viewModel.notifyMessage(if (granted) "Notification permission granted" else "Notification permission denied")
     }
 
@@ -82,29 +127,154 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
                 viewModel.repo.importFullBackupJson(raw)
                     .onSuccess { viewModel.notifyMessage("Restored $it profile(s) from backup") }
-                    .onFailure { viewModel.notifyMessage("Restore failed: ${it.message}") }
+                    .onFailure {
+                        viewModel.logDiagnostic("Backup Centre", "Import failed", it.message ?: "", "Ensure file is a valid Sonic JSON backup.")
+                        viewModel.notifyMessage("Restore failed: ${it.message}")
+                    }
             }
         }
     }
 
-    val hasUsage = GameAutomationHelper.hasUsageAccess(context)
-    val hasOverlay = FloatingEdgeService.canDrawOverlays(context)
-    val hasNotif = DpiNotificationManager.hasNotificationPermission(context)
-    val hasInstall = ApkUpdateManager.canRequestPackageInstalls(context)
+    val hasUsage = remember(permRefreshTick) { GameAutomationHelper.hasUsageAccess(context) }
+    val hasOverlay = remember(permRefreshTick) { FloatingEdgeService.canDrawOverlays(context) }
+    val hasNotif = remember(permRefreshTick) { DpiNotificationManager.hasNotificationPermission(context) }
+    val hasInstall = remember(permRefreshTick) { ApkUpdateManager.canRequestPackageInstalls(context) }
+    val hasSafProject = settings.selectedSafProjectUri.isNotBlank()
+
+    val searchResults = remember(searchQuery) { SonicRegistry.searchSettings(searchQuery) }
+    val helpById = remember { SonicRegistry.registeredSettings.associateBy { it.id } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { SectionHeader("Permission Centre", "Only permissions required by enabled features") }
+        // --- A. Global Settings Search (Top of Settings) ---
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                placeholder = { Text("Search settings (Shizuku, Floating, Screen off, Font…)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        if (searchQuery.isNotBlank()) {
+            if (searchResults.isEmpty()) {
+                item {
+                    GlassCard(borderColor = SonicAmber.copy(alpha = 0.4f)) {
+                        Text(
+                            "No registered settings matched \"$searchQuery\". Try: Shizuku, Floating, Screen off, Delay, Font, Backup, or Diagnostics.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SonicAmber
+                        )
+                    }
+                }
+            } else {
+                item {
+                    Text("Matching Settings (${searchResults.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                items(searchResults, key = { "sr_${it.id}" }) { item ->
+                    GlassCard(
+                        padding = PaddingValues(12.dp),
+                        onClick = {
+                            if (item.destination != com.example.ui.SonicDestination.SETTINGS) {
+                                viewModel.navigate(item.destination)
+                            } else {
+                                helpTarget = item
+                            }
+                        }
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    highlightQueryText(item.name, searchQuery, MaterialTheme.colorScheme.primary),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    "${item.parentCategory} → ${item.section}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    highlightQueryText(item.shortSummary, searchQuery, MaterialTheme.colorScheme.primary),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            IconButton(onClick = { helpTarget = item }) {
+                                Icon(Icons.Rounded.HelpOutline, contentDescription = "Contextual help", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- B/C/G/H/I. Smart Guidance, Feature Directory, Setup, Diagnostics & Backup Shortcuts ---
+        item {
+            GlassCard(borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)) {
+                Text("Smart Guidance & Tools", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SonicActionButton(
+                        text = "Feature Directory",
+                        icon = Icons.Rounded.Explore,
+                        onClick = { showDirectory = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SonicActionButton(
+                        text = "Setup Guide",
+                        icon = Icons.Rounded.VerifiedUser,
+                        onClick = { showSetupGuide = true },
+                        outlined = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SonicActionButton(
+                        text = "Diagnostics (${diagnostics.size})",
+                        icon = Icons.Rounded.BugReport,
+                        onClick = { showDiagnostics = true },
+                        color = if (diagnostics.isEmpty()) SonicEmerald else SonicAmber,
+                        outlined = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SonicActionButton(
+                        text = "Backup (${snapshots.size})",
+                        icon = Icons.Rounded.Backup,
+                        onClick = { showBackupCentre = true },
+                        outlined = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // --- Existing Permission Centre + Health Check Badges ---
+        item { SectionHeader("Permission Centre", "Health check refreshes automatically on return") }
 
         item {
             PermissionRow(
                 title = "Shizuku Authorization",
                 description = "Primary no-root engine for wm density / wm size commands.",
                 granted = shizuku == ShizukuStatus.AUTHORIZED_READY,
-                badge = shizuku.name.replace('_', ' '),
+                badge = when (shizuku) {
+                    ShizukuStatus.AUTHORIZED_READY -> "GRANTED"
+                    ShizukuStatus.INSTALLED_NEEDS_BINDING -> "NEEDS ATTENTION"
+                    ShizukuStatus.NOT_INSTALLED -> "NOT GRANTED"
+                },
+                onHelp = { helpTarget = helpById["shizuku_auth"] },
                 onAction = {
                     val opened = ShizukuDpiEngine.openShizukuApp(context)
                     if (!opened) viewModel.notifyMessage("Install Shizuku via official Play Store / GitHub, then enable Wireless Debugging.")
@@ -117,6 +287,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 title = "Usage Access",
                 description = "Optional low-overhead game-exit detection via UsageStatsManager.",
                 granted = hasUsage,
+                badge = if (hasUsage) "GRANTED" else if (settings.gameExitRestoreEnabled) "NEEDS ATTENTION" else "NOT REQUIRED",
+                onHelp = { helpTarget = helpById["usage_access"] },
                 onAction = { GameAutomationHelper.openUsageAccessSettings(context) }
             )
         }
@@ -125,6 +297,8 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 title = "Display Over Other Apps",
                 description = "Required ONLY if you enable the optional Floating Edge Controller (default OFF).",
                 granted = hasOverlay,
+                badge = if (hasOverlay) "GRANTED" else if (settings.floatingControllerEnabled) "NEEDS ATTENTION" else "NOT REQUIRED",
+                onHelp = { helpTarget = helpById["floating_enable"] },
                 onAction = {
                     runCatching {
                         context.startActivity(
@@ -136,10 +310,18 @@ fun SettingsScreen(viewModel: MainViewModel) {
             )
         }
         item {
+            val notifBadge = when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> "NOT REQUIRED"
+                hasNotif -> "GRANTED"
+                settings.notificationControlsEnabled -> "NEEDS ATTENTION"
+                else -> "NOT GRANTED"
+            }
             PermissionRow(
                 title = "Notifications (Android 13+)",
                 description = "Optional notification bar Gaming / Normal / Reset controls.",
-                granted = hasNotif,
+                granted = hasNotif || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
+                badge = notifBadge,
+                onHelp = { helpTarget = helpById["notification_controls"] },
                 onAction = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -152,11 +334,22 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 title = "Install Unknown Apps",
                 description = "Used only when confirming a signature-verified APK in Update Studio.",
                 granted = hasInstall,
+                badge = if (hasInstall) "GRANTED" else "NOT GRANTED",
+                onHelp = { helpTarget = helpById["install_unknown_apps"] },
                 onAction = { ApkUpdateManager.openInstallUnknownAppsSettings(context) }
             )
         }
+        item {
+            PermissionRow(
+                title = "Storage Access Framework (SAF)",
+                description = "Zero broad storage permissions — link folders on demand inside Project Explorer or File Reader.",
+                granted = hasSafProject,
+                badge = if (hasSafProject) "GRANTED" else "NOT REQUIRED",
+                onAction = { viewModel.navigate(com.example.ui.SonicDestination.PROJECT_EXPLORER) }
+            )
+        }
 
-        // Reboot Recovery Toggle
+        // Reboot Recovery Toggle (existing card preserved)
         item {
             GlassCard {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -166,6 +359,9 @@ fun SettingsScreen(viewModel: MainViewModel) {
                             Text("Reboot Recovery Check", style = MaterialTheme.typography.titleMedium)
                             Text("Restores normal DPI after reboot if Gaming Mode stayed active", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
+                    }
+                    IconButton(onClick = { helpTarget = helpById["reboot_recovery"] }) {
+                        Icon(Icons.Rounded.HelpOutline, contentDescription = "Help for Reboot Recovery", tint = TextSecondary, modifier = Modifier.size(18.dp))
                     }
                     Switch(
                         checked = settings.rebootRecoveryEnabled,
@@ -184,7 +380,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
             )
         }
 
-        // Data Backup & Cache Storage
+        // Data Backup & Cache Storage (existing card preserved + Backup Centre button)
         item { SectionHeader("Data Management & Storage", "Local-first Room DB • cache clean never deletes workspace") }
         item {
             GlassCard {
@@ -223,10 +419,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     outlined = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                TextButton(onClick = { showBackupCentre = true }, modifier = Modifier.align(Alignment.End)) {
+                    Text("Open Backup Centre")
+                }
             }
         }
 
-        // Honest Known Limitations
+        // Honest Known Limitations (existing card preserved)
         item {
             GlassCard(borderColor = SonicAmber.copy(alpha = 0.35f)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -246,6 +445,27 @@ fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
     }
+
+    // Add-on Dialogs
+    helpTarget?.let { target ->
+        ContextualHelpDialog(
+            setting = target,
+            onDismiss = { helpTarget = null },
+            onNavigate = { viewModel.navigate(target.destination) }
+        )
+    }
+    if (showDirectory) {
+        FeatureDirectoryDialog(viewModel = viewModel, onDismiss = { showDirectory = false })
+    }
+    if (showSetupGuide) {
+        FirstTimeSetupDialog(viewModel = viewModel, onDismiss = { showSetupGuide = false })
+    }
+    if (showDiagnostics) {
+        DiagnosticsDialog(viewModel = viewModel, onDismiss = { showDiagnostics = false })
+    }
+    if (showBackupCentre) {
+        BackupCentreDialog(viewModel = viewModel, onDismiss = { showBackupCentre = false })
+    }
 }
 
 @Composable
@@ -254,6 +474,7 @@ private fun PermissionRow(
     description: String,
     granted: Boolean,
     badge: String = if (granted) "GRANTED" else "OFF / NEEDED",
+    onHelp: (() -> Unit)? = null,
     onAction: () -> Unit
 ) {
     GlassCard(padding = PaddingValues(12.dp), onClick = onAction) {
@@ -266,7 +487,19 @@ private fun PermissionRow(
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
-            StatusPill(badge, if (granted) SonicEmerald else SonicAmber)
+            if (onHelp != null) {
+                IconButton(onClick = onHelp) {
+                    Icon(Icons.Rounded.HelpOutline, contentDescription = "Help for $title", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+            StatusPill(
+                badge,
+                when (badge) {
+                    "GRANTED" -> SonicEmerald
+                    "NOT REQUIRED" -> MaterialTheme.colorScheme.primary
+                    else -> SonicAmber
+                }
+            )
         }
     }
 }

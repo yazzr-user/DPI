@@ -70,4 +70,31 @@ class SonicCoreUnitTest {
         assertEquals(3, rows.size)
         assertEquals("High, DPI", rows[1][1])
     }
+
+    @Test
+    fun registrySearch_matchesRequiredExamplesAndContainsAll22Modules() {
+        assertEquals(22, com.example.guidance.SonicRegistry.featureDirectory.size)
+
+        val shizukuHits = com.example.guidance.SonicRegistry.searchSettings("Shizuku")
+        assertTrue(shizukuHits.size >= 3)
+        assertTrue(shizukuHits.any { it.name.contains("Shizuku Authorization") })
+
+        val floatingHits = com.example.guidance.SonicRegistry.searchSettings("Floating")
+        assertTrue(floatingHits.size >= 3)
+
+        val screenOffHits = com.example.guidance.SonicRegistry.searchSettings("Screen off")
+        assertTrue(screenOffHits.any { it.name.contains("Screen-off Restoration") })
+        assertTrue(screenOffHits.any { it.name.contains("Restoration Delay") })
+        assertTrue(screenOffHits.any { it.name.contains("Screen-on Cancellation") })
+
+        val fontHits = com.example.guidance.SonicRegistry.searchSettings("Font")
+        assertTrue(fontHits.isNotEmpty())
+
+        val smartSo = com.example.guidance.SonicRegistry.smartFindFeatures("How do I open a .so file?")
+        assertTrue(smartSo.isNotEmpty())
+        assertTrue(smartSo.first().feature.name.contains("File", ignoreCase = true) || smartSo.first().feature.name.contains("AI", ignoreCase = true))
+
+        val smartShizuku = com.example.guidance.SonicRegistry.smartFindFeatures("How do I connect Shizuku?")
+        assertTrue(smartShizuku.first().feature.name.contains("Shizuku", ignoreCase = true))
+    }
 }

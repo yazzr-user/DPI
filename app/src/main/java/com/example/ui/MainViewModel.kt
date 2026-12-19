@@ -98,6 +98,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val aiModels: StateFlow<List<AiModelConfigEntity>> =
         repo.aiModels.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val diagnosticLogs: StateFlow<List<com.example.data.DiagnosticLogEntity>> =
+        repo.diagnosticLogs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val backupSnapshots: StateFlow<List<com.example.data.BackupSnapshotEntity>> =
+        repo.backupSnapshots.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val setupSteps: StateFlow<List<com.example.data.SetupStepEntity>> =
+        repo.setupSteps.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _liveDisplay = MutableStateFlow(DisplayMetricsReader.readCurrent(application))
     val liveDisplay: StateFlow<LiveDisplayInfo> = _liveDisplay.asStateFlow()
 
@@ -247,6 +256,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _lastResult.value = res
             _liveDisplay.value = DisplayMetricsReader.readCurrent(ctx)
             _shizukuStatus.value = res.status
+            if (!res.verified) {
+                repo.recordDiagnostic(
+                    module = "DPI Manager",
+                    description = "Could not verify ${chosen.densityDpi} DPI",
+                    technicalDetails = "Status=${res.status}; Cmd=${res.command}; Output=${res.rawOutput.ifBlank { res.message }}",
+                    troubleshooting = "Start Shizuku via Wireless Debugging & grant Sonic DPI access, or run '${res.adbFallbackCommand}'."
+                )
+            }
 
             val curBackup = repo.getBackupOnce()
             if (curBackup != null) {
@@ -296,6 +313,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _lastResult.value = res
             _liveDisplay.value = DisplayMetricsReader.readCurrent(ctx)
             _shizukuStatus.value = res.status
+            if (!res.verified) {
+                repo.recordDiagnostic(
+                    module = "Recovery / Normal Mode",
+                    description = "Restoration unverified ($reason)",
+                    technicalDetails = "Status=${res.status}; Before=${res.beforeDpi}; After=${res.afterDpi}; Cmd=${res.command}",
+                    troubleshooting = "Ensure Shizuku is running or run '${res.adbFallbackCommand}'."
+                )
+            }
 
             if (curBackup != null) {
                 repo.saveBackup(
@@ -395,7 +420,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { outFile.writeText(validated.extension.manifestRawJson) }
                 notifyMessage("Installed '${validated.extension.name}' — ready in File Reader!")
             } else {
-                notifyMessage(validated.error ?: "Invalid extension manifest")
+                val err = validated.error ?: "Invalid extension manifest"
+                repo.recordDiagnostic(
+                    module = "Reader Extensions",
+                    description = "Extension validation rejected",
+                    technicalDetails = err,
+                    troubleshooting = "Ensure the manifest is valid JSON, uses a supported engineType, and requests READ_ONLY permissions only."
+                )
+                notifyMessage(err)
             }
         }
     }
@@ -472,6 +504,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }.onFailure { err ->
+                repo.recordDiagnostic(
+                    module = "Update Studio",
+                    description = "APK inspection failed for $name",
+                    technicalDetails = err.message ?: "Unknown error",
+                    troubleshooting = "Ensure the selected file is a complete, readable Android .apk archive."
+                )
                 notifyMessage("APK inspection failed: ${err.message}")
             }
         }
@@ -508,6 +546,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             notifyMessage("Baseline updated to ${live.densityDpi} DPI")
+        }
+    }
+
+    fun logDiagnostic(module: String, description: String, details: String = "", tip: String = "") {
+        viewModelScope.launch {
+            repo.recordDiagnostic(module, description, details, tip)
+        }
+    }
+
+    fun clearDiagnostics() {
+        viewModelScope.launch {
+            repo.clearDiagnosticLogs()
+            notifyMessage("Diagnostic error history cleared")
+        }
+    }
+
+    fun createBackupSnapshot(label: String) {
+        viewModelScope.launch {
+            repo.createBackupSnapshot(label)
+                .onSuccess { snap ->
+                    refreshSystemState()
+                    notifyMessage("Created backup '${snap.label}'")
+                }
+                .onFailure { err ->
+                    repo.recordDiagnostic("Backup Centre", "Snapshot failed", err.message ?: "", "Check available local storage space.")
+                    notifyMessage("Backup failed: ${err.message}")
+                }
+        }
+    }
+
+    fun deleteBackupSnapshot(snapshot: com.example.data.BackupSnapshotEntity) {
+        viewModelScope.launch {
+            repo.deleteBackupSnapshot(snapshot)
+            refreshSystemState()
+            notifyMessage("Deleted backup '${snapshot.label}'")
+        }
+    }
+
+    fun restoreBackupCategories(json: String, categories: Set<String>) {
+        viewModelScope.launch {
+            repo.restoreSelectiveFromJson(json, categories)
+                .onSuccess { summary ->
+                    refreshSystemState()
+                    notifyMessage(summary)
+                }
+                .onFailure { err ->
+                    repo.recordDiagnostic("Backup Centre", "Restore failed", err.message ?: "", "Verify the JSON backup file is valid Sonic DPI format.")
+                    notifyMessage("Restore failed: ${err.message}")
+                }
+        }
+    }
+
+    fun setSetupStepCompleted(stepId: String, completed: Boolean) {
+        viewModelScope.launch {
+            repo.setSetupStepCompleted(stepId, completed)
         }
     }
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -15,9 +17,12 @@ import androidx.room.RoomDatabase
         ProjectEditHistoryEntity::class,
         BuildHistoryEntity::class,
         UiThemeConfigEntity::class,
-        AiModelConfigEntity::class
+        AiModelConfigEntity::class,
+        DiagnosticLogEntity::class,
+        BackupSnapshotEntity::class,
+        SetupStepEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SonicDatabase : RoomDatabase() {
@@ -27,6 +32,45 @@ abstract class SonicDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: SonicDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS diagnostic_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        module TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        technicalDetails TEXT NOT NULL,
+                        troubleshooting TEXT NOT NULL,
+                        timestamp INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS backup_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        label TEXT NOT NULL,
+                        filePath TEXT NOT NULL,
+                        sizeBytes INTEGER NOT NULL,
+                        categoriesCsv TEXT NOT NULL,
+                        profileCount INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS setup_progress (
+                        stepId TEXT PRIMARY KEY NOT NULL,
+                        completed INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SonicDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -34,7 +78,7 @@ abstract class SonicDatabase : RoomDatabase() {
                     SonicDatabase::class.java,
                     "sonic_dpi_manager.db"
                 )
-                    .fallbackToDestructiveMigration(false)
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { INSTANCE = it }
             }

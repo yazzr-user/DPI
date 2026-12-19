@@ -22,6 +22,9 @@ class SonicRepository(
     val buildHistory: Flow<List<BuildHistoryEntity>> = dao.observeBuildHistory()
     val themes: Flow<List<UiThemeConfigEntity>> = dao.observeThemes()
     val aiModels: Flow<List<AiModelConfigEntity>> = dao.observeAiModels()
+    val diagnosticLogs: Flow<List<DiagnosticLogEntity>> = dao.observeDiagnosticLogs()
+    val backupSnapshots: Flow<List<BackupSnapshotEntity>> = dao.observeBackupSnapshots()
+    val setupSteps: Flow<List<SetupStepEntity>> = dao.observeSetupSteps()
 
     suspend fun getSettingsOnce(): AppSettingsEntity = dao.getSettingsOnce() ?: AppSettingsEntity()
     suspend fun getBackupOnce(): DisplayBackupEntity? = dao.getBackupOnce()
@@ -554,6 +557,195 @@ class SonicRepository(
             }
             count
         }
+    }
+
+    suspend fun recordDiagnostic(
+        module: String,
+        description: String,
+        technicalDetails: String = "",
+        troubleshooting: String = ""
+    ) = withContext(Dispatchers.IO) {
+        dao.insertDiagnosticLog(
+            DiagnosticLogEntity(
+                module = module,
+                description = description.take(400),
+                technicalDetails = technicalDetails.take(1000),
+                troubleshooting = troubleshooting.take(500)
+            )
+        )
+    }
+
+    suspend fun clearDiagnosticLogs() = withContext(Dispatchers.IO) {
+        dao.clearDiagnosticLogs()
+    }
+
+    suspend fun exportDiagnosticsReportText(): String = withContext(Dispatchers.IO) {
+        val logs = dao.getDiagnosticLogsOnce()
+        buildString {
+            appendLine("=== SONIC DPI DIAGNOSTIC REPORT ===")
+            appendLine("Entries: ${logs.size}")
+            appendLine("Privacy: No private file contents, passwords, or signing keys included.")
+            appendLine()
+            logs.forEach { log ->
+                appendLine("[${com.example.reader.FileFormatEngine.formatDate(log.timestamp)}] ${log.module}")
+                appendLine("  Error: ${log.description}")
+                if (log.technicalDetails.isNotBlank()) appendLine("  Details: ${log.technicalDetails}")
+                if (log.troubleshooting.isNotBlank()) appendLine("  Tip: ${log.troubleshooting}")
+                appendLine()
+            }
+        }
+    }
+
+    suspend fun createBackupSnapshot(label: String): Result<BackupSnapshotEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val json = exportFullBackupJson()
+            val obj = JSONObject(json)
+            val themesArr = JSONArray()
+            dao.getThemeById("custom_user_theme")?.let { t ->
+                themesArr.put(JSONObject().apply {
+                    put("id", t.id)
+                    put("name", t.name)
+                    put("accentHex", t.accentHex)
+                    put("secondaryAccentHex", t.secondaryAccentHex)
+                    put("cornerRadiusDp", t.cornerRadiusDp)
+                    put("cardGlassAlpha", t.cardGlassAlpha.toDouble())
+                    put("buttonStyle", t.buttonStyle)
+                })
+            }
+            obj.put("themes", themesArr)
+            val finalStr = obj.toString(2)
+            val file = File(backupsDir(), "snapshot_${System.currentTimeMillis()}.json")
+            file.writeText(finalStr)
+            val profilesCount = obj.optJSONArray("profiles")?.length() ?: 0
+            val cats = mutableListOf<String>()
+            if (profilesCount > 0) cats.add("PROFILES")
+            if (obj.has("displayBackup")) cats.add("BASELINE")
+            if (obj.has("settings")) cats.add("SETTINGS")
+            if (themesArr.length() > 0) cats.add("THEMES")
+            if ((obj.optJSONArray("extensions")?.length() ?: 0) > 0) cats.add("EXTENSIONS")
+            val entity = BackupSnapshotEntity(
+                label = label.trim().ifBlank { "Manual Backup" },
+                filePath = file.absolutePath,
+                sizeBytes = file.length(),
+                categoriesCsv = cats.joinToString(",").ifBlank { "SETTINGS" },
+                profileCount = profilesCount
+            )
+            val id = dao.insertBackupSnapshot(entity)
+            entity.copy(id = id)
+        }
+    }
+
+    suspend fun deleteBackupSnapshot(snapshot: BackupSnapshotEntity) = withContext(Dispatchers.IO) {
+        runCatching { File(snapshot.filePath).delete() }
+        dao.deleteBackupSnapshot(snapshot)
+    }
+
+    suspend fun restoreSelectiveFromJson(json: String, categories: Set<String>): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JSONObject(json)
+            val restored = mutableListOf<String>()
+            if ("PROFILES" in categories) {
+                val arr = root.optJSONArray("profiles")
+                if (arr != null) {
+                    var n = 0
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        dao.upsertProfile(
+                            DpiProfileEntity(
+                                name = o.optString("name", "Restored ${i + 1}"),
+                                densityDpi = o.optInt("densityDpi", 420).coerceIn(160, 720),
+                                widthPx = o.optInt("widthPx", 1080),
+                                heightPx = o.optInt("heightPx", 2400),
+                                applyResolution = o.optBoolean("applyResolution", false),
+                                targetGamePackage = o.optString("targetGamePackage", ""),
+                                targetGameLabel = o.optString("targetGameLabel", ""),
+                                notes = o.optString("notes", ""),
+                                isDefault = false
+                            )
+                        )
+                        n++
+                    }
+                    restored.add("$n profile(s)")
+                }
+            }
+            if ("BASELINE" in categories) {
+                root.optJSONObject("displayBackup")?.let { b ->
+                    val existing = dao.getBackupOnce()
+                    dao.upsertBackup(
+                        DisplayBackupEntity(
+                            id = 1,
+                            originalDensityDpi = b.optInt("originalDensityDpi", existing?.originalDensityDpi ?: 409),
+                            originalWidthPx = b.optInt("originalWidthPx", existing?.originalWidthPx ?: 1080),
+                            originalHeightPx = b.optInt("originalHeightPx", existing?.originalHeightPx ?: 2400),
+                            originalSmallestWidthDp = b.optInt("originalSmallestWidthDp", existing?.originalSmallestWidthDp ?: 420),
+                            lastKnownGoodDensityDpi = b.optInt("lastKnownGoodDensityDpi", existing?.lastKnownGoodDensityDpi ?: 409),
+                            lastKnownGoodWidthPx = b.optInt("lastKnownGoodWidthPx", existing?.lastKnownGoodWidthPx ?: 1080),
+                            lastKnownGoodHeightPx = b.optInt("lastKnownGoodHeightPx", existing?.lastKnownGoodHeightPx ?: 2400),
+                            lastAppliedProfileName = "Restored Baseline",
+                            lastAppliedSummary = "Baseline restored from backup snapshot"
+                        )
+                    )
+                    restored.add("baseline")
+                }
+            }
+            if ("SETTINGS" in categories) {
+                root.optJSONObject("settings")?.let { s ->
+                    val cur = getSettingsOnce()
+                    dao.upsertSettings(
+                        cur.copy(
+                            screenOffRestoreEnabled = s.optBoolean("screenOffRestoreEnabled", cur.screenOffRestoreEnabled),
+                            screenOffDelaySeconds = s.optInt("screenOffDelaySeconds", cur.screenOffDelaySeconds).coerceIn(3, 300),
+                            cancelOnScreenOn = s.optBoolean("cancelOnScreenOn", cur.cancelOnScreenOn),
+                            gameExitRestoreEnabled = s.optBoolean("gameExitRestoreEnabled", cur.gameExitRestoreEnabled),
+                            floatingAlpha = s.optDouble("floatingAlpha", cur.floatingAlpha.toDouble()).toFloat().coerceIn(0.3f, 1.0f),
+                            floatingSizeDp = s.optInt("floatingSizeDp", cur.floatingSizeDp).coerceIn(40, 72),
+                            floatingHideInGaming = s.optBoolean("floatingHideInGaming", cur.floatingHideInGaming),
+                            rebootRecoveryEnabled = s.optBoolean("rebootRecoveryEnabled", cur.rebootRecoveryEnabled)
+                        )
+                    )
+                    restored.add("settings")
+                }
+            }
+            if ("THEMES" in categories) {
+                val tArr = root.optJSONArray("themes")
+                if (tArr != null && tArr.length() > 0) {
+                    val o = tArr.getJSONObject(0)
+                    val theme = UiThemeConfigEntity(
+                        id = o.optString("id", "custom_user_theme"),
+                        name = o.optString("name", "Restored Theme"),
+                        accentHex = o.optString("accentHex", "#00E5FF"),
+                        secondaryAccentHex = o.optString("secondaryAccentHex", "#00E676"),
+                        cornerRadiusDp = o.optInt("cornerRadiusDp", 16),
+                        cardGlassAlpha = o.optDouble("cardGlassAlpha", 0.78).toFloat(),
+                        buttonStyle = o.optString("buttonStyle", "GRADIENT"),
+                        isActive = true
+                    )
+                    saveAndActivateTheme(theme)
+                    restored.add("theme")
+                }
+            }
+            if ("EXTENSIONS" in categories) {
+                val eArr = root.optJSONArray("extensions")
+                if (eArr != null) {
+                    var n = 0
+                    for (i in 0 until eArr.length()) {
+                        val raw = eArr.getJSONObject(i).toString()
+                        val v = com.example.extensions.ExtensionManager.parseAndValidateManifest(raw)
+                        if (v.valid && v.extension != null) {
+                            dao.upsertExtension(v.extension)
+                            n++
+                        }
+                    }
+                    if (n > 0) restored.add("$n extension(s)")
+                }
+            }
+            if (restored.isEmpty()) "No matching categories found in backup."
+            else "Restored: ${restored.joinToString(", ")}"
+        }
+    }
+
+    suspend fun setSetupStepCompleted(stepId: String, completed: Boolean) = withContext(Dispatchers.IO) {
+        dao.upsertSetupStep(SetupStepEntity(stepId = stepId, completed = completed))
     }
 
     suspend fun clearCacheOnly(): Long = withContext(Dispatchers.IO) {

@@ -141,3 +141,32 @@ data class AiModelConfigEntity(
     val localPath: String = "",
     val description: String
 )
+
+@Entity(tableName = "diagnostic_logs")
+data class DiagnosticLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val module: String,
+    val description: String,
+    val technicalDetails: String = "",
+    val troubleshooting: String = "",
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "backup_snapshots")
+data class BackupSnapshotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String,
+    val filePath: String,
+    val sizeBytes: Long,
+    val categoriesCsv: String,
+    val profileCount: Int,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "setup_progress")
+data class SetupStepEntity(
+    @PrimaryKey val stepId: String,
+    val completed: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+

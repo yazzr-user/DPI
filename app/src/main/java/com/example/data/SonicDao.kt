@@ -123,4 +123,34 @@ interface SonicDao {
 
     @Query("DELETE FROM ai_model_configs WHERE id = :id")
     suspend fun deleteAiModel(id: String)
+
+    // Diagnostics & Error History
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestamp DESC LIMIT 200")
+    fun observeDiagnosticLogs(): Flow<List<DiagnosticLogEntity>>
+
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestamp DESC LIMIT 200")
+    suspend fun getDiagnosticLogsOnce(): List<DiagnosticLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDiagnosticLog(entry: DiagnosticLogEntity)
+
+    @Query("DELETE FROM diagnostic_logs")
+    suspend fun clearDiagnosticLogs()
+
+    // Backup Snapshots
+    @Query("SELECT * FROM backup_snapshots ORDER BY createdAt DESC")
+    fun observeBackupSnapshots(): Flow<List<BackupSnapshotEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBackupSnapshot(snapshot: BackupSnapshotEntity): Long
+
+    @Delete
+    suspend fun deleteBackupSnapshot(snapshot: BackupSnapshotEntity)
+
+    // Setup Guide Progress
+    @Query("SELECT * FROM setup_progress")
+    fun observeSetupSteps(): Flow<List<SetupStepEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSetupStep(step: SetupStepEntity)
 }
